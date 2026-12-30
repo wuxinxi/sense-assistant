@@ -7,6 +7,7 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import cn.xxstudy.assistant.data.AppSettings
+import cn.xxstudy.assistant.data.AsrEngineType
 import cn.xxstudy.kws.KwsConfig
 import cn.xxstudy.kws.KwsManager
 import kotlinx.coroutines.*
@@ -31,11 +32,18 @@ class SpeechManager(private val context: Context) {
     private val managerScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    // --- 端侧离线 ASR 引擎 ---
-    private val asrEngine = SenseVoiceAsrEngine(context)
+    // --- 端侧离线 ASR 引擎（支持 SenseVoice 与 TinyASR 热切换） ---
+    private val senseVoiceEngine = SenseVoiceAsrEngine(context)
+    private val tinyAsrEngine = TinyAsrEngine(context)
 
-    val isListening: StateFlow<Boolean> = asrEngine.isListening
-    val listeningRms: StateFlow<Float> = asrEngine.listeningRms
+    private val useTinyAsr: Boolean
+        get() = AppSettings.asrEngineType.value == AsrEngineType.TINY_ASR
+
+    private val _isListening = MutableStateFlow(false)
+    val isListening: StateFlow<Boolean> = _isListening.asStateFlow()
+
+    private val _listeningRms = MutableStateFlow(0f)
+    val listeningRms: StateFlow<Float> = _listeningRms.asStateFlow()
 
     // --- VITS-TTS 离线引擎与播放器 ---
     private val vitsEngine = VitsTtsEngine(context)
@@ -69,8 +77,26 @@ class SpeechManager(private val context: Context) {
 
     init {
         initSystemTtsFallback()
+        observeAsrStates()
         observeTtsStates()
         observeAppSettings()
+    }
+
+    private fun observeAsrStates() {
+        managerScope.launch {
+            combine(senseVoiceEngine.isListening, tinyAsrEngine.isListening) { sv, tiny ->
+                sv || tiny
+            }.collect { listening ->
+                _isListening.value = listening
+            }
+        }
+        managerScope.launch {
+            combine(senseVoiceEngine.listeningRms, tinyAsrEngine.listeningRms) { sv, tiny ->
+                if (useTinyAsr) tiny else sv
+            }.collect { rms ->
+                _listeningRms.value = rms
+            }
+        }
     }
 
     private fun observeAppSettings() {
@@ -81,7 +107,8 @@ class SpeechManager(private val context: Context) {
         }
         managerScope.launch {
             AppSettings.asrLanguage.collect { lang ->
-                asrEngine.updateLanguage(lang)
+                senseVoiceEngine.updateLanguage(lang)
+                tinyAsrEngine.updateLanguage(lang)
             }
         }
         managerScope.launch {
@@ -256,26 +283,42 @@ class SpeechManager(private val context: Context) {
             stopSpeaking()
         }
 
-        asrEngine.startListening(
-            language = language,
-            autoStop = autoStop,
-            onVoiceStart = onVoiceStart,
-
-            onPartial = onPartial,
-            onFinal = onFinal,
-            onError = { err ->
-                onError(err)
-                resumeKws()
-            }
-        )
+        if (useTinyAsr) {
+            Log.i(TAG, "使用 TinyASR (35MB INT4) 开始监听 (lang=$language, autoStop=$autoStop)")
+            tinyAsrEngine.startListening(
+                language = language,
+                autoStop = autoStop,
+                onVoiceStart = onVoiceStart,
+                onPartial = onPartial,
+                onFinal = onFinal,
+                onError = { err ->
+                    onError(err)
+                    resumeKws()
+                }
+            )
+        } else {
+            senseVoiceEngine.startListening(
+                language = language,
+                autoStop = autoStop,
+                onVoiceStart = onVoiceStart,
+                onPartial = onPartial,
+                onFinal = onFinal,
+                onError = { err ->
+                    onError(err)
+                    resumeKws()
+                }
+            )
+        }
     }
 
     fun stopListening() {
-        asrEngine.stopListening()
+        if (tinyAsrEngine.isListening.value) tinyAsrEngine.stopListening()
+        if (senseVoiceEngine.isListening.value) senseVoiceEngine.stopListening()
     }
 
     fun cancelListening() {
-        asrEngine.cancelListening()
+        if (tinyAsrEngine.isListening.value) tinyAsrEngine.cancelListening()
+        if (senseVoiceEngine.isListening.value) senseVoiceEngine.cancelListening()
         resumeKws()
     }
 
@@ -476,7 +519,8 @@ class SpeechManager(private val context: Context) {
     fun destroy() {
         managerScope.cancel()
         stopKws()
-        asrEngine.destroy()
+        senseVoiceEngine.destroy()
+        tinyAsrEngine.destroy()
         stopSpeaking()
         ttsPlayer.close()
         vitsEngine.close()

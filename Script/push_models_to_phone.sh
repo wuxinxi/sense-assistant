@@ -31,10 +31,30 @@ if [ "$DEVICE_COUNT" -eq 0 ]; then
     exit 1
 fi
 
-# 自动绑定唯一活跃设备，彻底隔绝 offline 幽灵设备干扰
-if [ -z "$ANDROID_SERIAL" ] && [ "$DEVICE_COUNT" -eq 1 ]; then
-    export ANDROID_SERIAL="${ACTIVE_DEVICES[0]}"
-    echo "📱 自动绑定目标设备: $ANDROID_SERIAL"
+# 自动绑定目标设备：1 台直接用；多台时交互选择，彻底避免 "more than one device/emulator"
+if [ -z "$ANDROID_SERIAL" ]; then
+    if [ "$DEVICE_COUNT" -eq 1 ]; then
+        export ANDROID_SERIAL="${ACTIVE_DEVICES[0]}"
+        echo "📱 自动绑定目标设备: $ANDROID_SERIAL"
+    else
+        echo "⚠️ 检测到 $DEVICE_COUNT 台可用设备:"
+        for i in "${!ACTIVE_DEVICES[@]}"; do
+            MODEL=$(adb -s "${ACTIVE_DEVICES[$i]}" shell getprop ro.product.model 2>/dev/null | tr -d '\r')
+            echo "   [$((i + 1))] ${ACTIVE_DEVICES[$i]} (${MODEL:-unknown})"
+        done
+        read -p "❓ 请选择要推送的设备编号 [1-$DEVICE_COUNT] (默认 1): " dev_choice
+        dev_choice=$(echo "$dev_choice" | xargs)
+        if [ -z "$dev_choice" ]; then
+            dev_choice=1
+        fi
+        if [[ "$dev_choice" =~ ^[0-9]+$ ]] && [ "$dev_choice" -ge 1 ] && [ "$dev_choice" -le "$DEVICE_COUNT" ]; then
+            export ANDROID_SERIAL="${ACTIVE_DEVICES[$((dev_choice - 1))]}"
+            echo "📱 已选择目标设备: $ANDROID_SERIAL"
+        else
+            echo "❌ 无效的设备编号: $dev_choice"
+            exit 1
+        fi
+    fi
 fi
 
 echo "✅ 已连接 $DEVICE_COUNT 台可用设备。"
@@ -125,6 +145,33 @@ if [ -d "$SHERPA_ASR_DIR" ] && [ -f "$SHERPA_ASR_DIR/tokens.txt" ]; then
     fi
 else
     echo "⚠️ 未在本地检测到完整的 Sherpa-ONNX 流式识别模型，请先运行下载脚本。"
+fi
+
+# 5.2 推送 Telegram TinyASR 极微离线 ASR 模型 (~48MB 解压)
+TINYASR_DIR="$PROJECT_ROOT/tinyasr"
+TINYASR_GZ_DIR="$PROJECT_ROOT/tinyasr-models"
+if [ ! -f "$TINYASR_DIR/zh.tzf" ] && [ -f "$TINYASR_GZ_DIR/zh.tzf.gz" ]; then
+    echo "📦 检测到 tinyasr-models 压缩包，正在自动解压到 $TINYASR_DIR ..."
+    mkdir -p "$TINYASR_DIR"
+    gunzip -c "$TINYASR_GZ_DIR/zh.tzf.gz" > "$TINYASR_DIR/zh.tzf"
+    [ -f "$TINYASR_GZ_DIR/silero_vad.onnx.gz" ] && gunzip -c "$TINYASR_GZ_DIR/silero_vad.onnx.gz" > "$TINYASR_DIR/silero_vad.onnx"
+    [ -f "$TINYASR_GZ_DIR/tinypar.tpar.gz" ] && gunzip -c "$TINYASR_GZ_DIR/tinypar.tpar.gz" > "$TINYASR_DIR/tinypar.tpar"
+fi
+if [ -d "$TINYASR_DIR" ] && [ -f "$TINYASR_DIR/zh.tzf" ] && [ -f "$TINYASR_DIR/silero_vad.onnx" ]; then
+    if ask_push "Telegram TinyASR 极微离线语音识别模型 (INT4, ~48MB)"; then
+        LOCAL_TZF_SIZE=$(get_local_file_size "$TINYASR_DIR/zh.tzf")
+        REMOTE_TZF_SIZE=$(get_remote_file_size "$TARGET_DIR/tinyasr/zh.tzf")
+        if [ "$REMOTE_TZF_SIZE" = "$LOCAL_TZF_SIZE" ] && [ "$LOCAL_TZF_SIZE" -gt 0 ]; then
+            echo "⚡ 远端已存在完整 TinyASR 模型 ($((LOCAL_TZF_SIZE / 1024 / 1024))MB)，大小一致，跳过推送。"
+        else
+            echo "🚀 正在推送 TinyASR 模型到手机..."
+            adb shell "mkdir -p $TARGET_DIR/tinyasr"
+            adb push "$TINYASR_DIR/." "$TARGET_DIR/tinyasr/"
+            echo "✅ TinyASR 模型推送完成！"
+        fi
+    fi
+else
+    echo "⚠️ 未在本地检测到完整的 TinyASR 模型，请先运行: bash Script/download_all.sh"
 fi
 
 # 5.1 推送 Sherpa-ONNX KWS 离线语音唤醒模型

@@ -45,3 +45,16 @@ target_link_libraries(${CMAKE_PROJECT_NAME}
         omp
         log)
 
+# 可选：若已交叉编译 libtinyasr.a，则编译独立 JNI 桥接库 libtinyasr_jni.so
+set(TINYASR_STATIC_LIB ${CMAKE_CURRENT_SOURCE_DIR}/../jniLibs/${ANDROID_ABI}/libtinyasr.a)
+if(EXISTS ${TINYASR_STATIC_LIB})
+    message(STATUS "Found TinyASR static lib: ${TINYASR_STATIC_LIB}")
+    add_library(tinyasr STATIC IMPORTED)
+    set_target_properties(tinyasr PROPERTIES IMPORTED_LOCATION ${TINYASR_STATIC_LIB})
+
+    add_library(tinyasr_jni SHARED tinyasr_jni.cpp)
+    target_link_libraries(tinyasr_jni tinyasr log m dl)
+else()
+    message(WARNING "TinyASR static lib not found at ${TINYASR_STATIC_LIB}; skipping tinyasr_jni build.")
+endif()
+

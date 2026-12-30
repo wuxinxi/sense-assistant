@@ -14,7 +14,8 @@ enum class ThemeMode(val label: String) {
 
 enum class AsrEngineType(val label: String) {
     SENSE_VOICE("SenseVoice (高质量离线)"),
-    SHERPA_ONNX("Sherpa-ONNX (极速流式)")
+    SHERPA_ONNX("Sherpa-ONNX (极速流式)"),
+    TINY_ASR("TinyASR (35MB 极微离线)")
 }
 
 enum class ColorTheme(val label: String, val primaryHex: Long) {
@@ -452,7 +453,27 @@ object AppSettings {
                         sizeBytes = totalSize,
                         file = svDir,
                         isDirectory = true,
-                        isCurrentlyActive = true
+                        isCurrentlyActive = (_asrEngineType.value != AsrEngineType.TINY_ASR)
+                    )
+                )
+                break
+            }
+        }
+
+        // 3.1 语音识别 (TinyASR)
+        for (dir in searchDirs) {
+            val tinyDir = java.io.File(dir, "tinyasr")
+            if (tinyDir.exists() && tinyDir.isDirectory && !list.any { it.file.absolutePath == tinyDir.absolutePath }) {
+                val totalSize = tinyDir.walkTopDown().filter { it.isFile }.map { it.length() }.sum()
+                list.add(
+                    InstalledModelInfo(
+                        id = "tinyasr",
+                        name = "Telegram TinyASR (INT4)",
+                        category = "语音识别 (ASR)",
+                        sizeBytes = totalSize,
+                        file = tinyDir,
+                        isDirectory = true,
+                        isCurrentlyActive = (_asrEngineType.value == AsrEngineType.TINY_ASR)
                     )
                 )
                 break

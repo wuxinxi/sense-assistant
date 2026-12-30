@@ -3,6 +3,8 @@
 
 import os
 import sys
+import gzip
+import shutil
 import time
 import tarfile
 import urllib.request
@@ -79,6 +81,18 @@ TASKS = [
         "repo_id": "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17",
         "local_dir": PROJECT_ROOT / "sense-voice-int8",
         "allow_patterns": ["model.int8.onnx", "tokens.txt"],
+    },
+    {
+        "title": "Telegram TinyASR 中文包 INT4 (极微离线语音识别, ~36MB 压缩 / ~48MB 解压)",
+        "type": "tinyasr_gz",
+        "repo_id": "TelegramMessenger/TinyASR",
+        "local_dir": PROJECT_ROOT / "tinyasr",
+        "gz_dir": PROJECT_ROOT / "tinyasr-models",
+        "files": [
+            ("models/zh.tzf.gz", "zh.tzf"),
+            ("models/silero_vad.onnx.gz", "silero_vad.onnx"),
+            ("models/tinypar.tpar.gz", "tinypar.tpar"),
+        ],
     },
     {
         "title": "Sherpa-ONNX 流式语音识别模型 (Zipformer 14M, 极速响应)",
@@ -162,6 +176,70 @@ def check_missing_files(api: HfApi, repo_id: str, local_dir: Path, allow_pattern
 def download_task(task: dict, max_retries: int = 5, retry_delay: int = 3):
     title = task["title"]
     local_dir: Path = task["local_dir"]
+
+    if task.get("type") == "tinyasr_gz":
+        gz_dir: Path = task["gz_dir"]
+        file_pairs = task["files"]
+        print("\n" + "=" * 68)
+        print(f"📦 正在处理: {title}")
+        print(f"📌 仓库 ID: {task['repo_id']}")
+        print(f"📂 解压目标: {local_dir}")
+        print("=" * 68)
+        local_dir.mkdir(parents=True, exist_ok=True)
+        gz_dir.mkdir(parents=True, exist_ok=True)
+
+        all_ready = all((local_dir / dst).exists() and (local_dir / dst).stat().st_size > 0 for _, dst in file_pairs)
+        if all_ready:
+            print("✨ TinyASR 模型文件已全部下载并解压就绪，跳过下载！")
+            return True
+
+        allow_patterns = [src for src, _ in file_pairs]
+        # 若本地 gz 文件缺失，先通过镜像下载
+        need_download = any(
+            not (gz_dir / Path(src).name).exists() and not (gz_dir / src).exists()
+            for src, dst in file_pairs
+            if not (local_dir / dst).exists()
+        )
+        if need_download:
+            for attempt in range(1, max_retries + 1):
+                try:
+                    print(f"\n[尝试 {attempt}/{max_retries}] 正在连接国内镜像源下载 TinyASR 压缩包...")
+                    snapshot_download(
+                        repo_id=task["repo_id"],
+                        local_dir=str(gz_dir),
+                        allow_patterns=allow_patterns,
+                        max_workers=3,
+                    )
+                    break
+                except Exception as e:
+                    print(f"⚠️ [尝试 {attempt}] 下载波动中断: {e}")
+                    cleanup_stale_locks(gz_dir)
+                    if attempt < max_retries:
+                        time.sleep(retry_delay)
+                    else:
+                        print(f"❌ 任务 [{title}] 达到最大重试次数。")
+                        return False
+
+        # 解压 .gz 到 tinyasr/（tinyasr_load_file 需要未压缩文件）
+        try:
+            for src, dst in file_pairs:
+                out_file = local_dir / dst
+                if out_file.exists() and out_file.stat().st_size > 0:
+                    continue
+                src_candidates = [gz_dir / src, gz_dir / Path(src).name]
+                gz_file = next((p for p in src_candidates if p.exists() and p.stat().st_size > 0), None)
+                if gz_file is None:
+                    raise FileNotFoundError(f"未找到压缩包: {src}")
+                print(f"📦 正在解压 {gz_file.name} -> {out_file.name} ...")
+                with gzip.open(gz_file, "rb") as f_in, open(out_file, "wb") as f_out:
+                    shutil.copyfileobj(f_in, f_out)
+                size_mb = out_file.stat().st_size / (1024 * 1024)
+                print(f"   ✅ {out_file.name} ({size_mb:.2f} MB)")
+            print(f"🎉 成功完成: {title}")
+            return True
+        except Exception as e:
+            print(f"❌ TinyASR 解压失败: {e}")
+            return False
 
     if task.get("type") == "archive":
         check_file = task.get("check_file", "tokens.txt")

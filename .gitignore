@@ -46,3 +46,5 @@ Script/.venv/
 *.tar.bz2
 *.tar.gz
 *.zip
+/tinyasr-models/
+/tinyasr/
